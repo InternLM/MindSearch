@@ -43,6 +43,9 @@ Before setting up the API, you need to configure environment variables. Rename t
 ```bash
 mv .env.example .env
 # Open .env and add your keys and model configurations
+
+[![Listed on TakoAPI](https://img.shields.io/badge/Listed%20on-TakoAPI-7c3aed)](https://takoapi.com/agents/internlm-mindsearch)
+
 ```
 
 ### Step3: Setup MindSearch API
