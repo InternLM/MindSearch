@@ -37,11 +37,18 @@ def _generate_references_from_graph(graph: Dict[str, dict]) -> Tuple[str, Dict[i
     for name, data_item in graph.items():
         if name in ["root", "response"]:
             continue
-        # only search once at each node, thus the result offset is 2
-        assert data_item["memory"]["agent.memory"][2]["sender"].endswith("ActionExecutor")
+        # Find the last ActionExecutor message by searching backward through memory
+        memory = data_item.get("memory", {}).get("agent.memory", [])
+        action_executor_msg = None
+        for msg in reversed(memory):
+            if isinstance(msg, dict) and msg.get("sender", "").endswith("ActionExecutor"):
+                action_executor_msg = msg
+                break
+        if action_executor_msg is None:
+            continue
         ref2url = {
             int(k): v
-            for k, v in json.loads(data_item["memory"]["agent.memory"][2]["content"]).items()
+            for k, v in json.loads(action_executor_msg["content"]).items()
         }
         updata_ref, ref2url, added_ptr = _update_ref(
             data_item["response"]["content"], ref2url, ptr
