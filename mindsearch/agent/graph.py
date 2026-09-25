@@ -118,7 +118,7 @@ class WebSearchGraph:
         for start_node, adj in self.adjacency_list.items():
             for neighbor in adj:
                 if (
-                    node_name == neighbor
+                    node_name == neighbor["name"]
                     and start_node in self.nodes
                     and "response" in self.nodes[start_node]
                 ):
