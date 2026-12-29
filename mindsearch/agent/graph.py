@@ -5,6 +5,7 @@ import re
 import uuid
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar
 from copy import deepcopy
 from threading import Thread
 from typing import Dict, List
@@ -68,6 +69,11 @@ class AsyncSearcherAgent(AsyncStreamingAgentForInternLM):
             yield message
 
 
+# Only defer searches within the current planner command. Direct users of
+# WebSearchGraph still start a search when they call add_node.
+_pending_searches = ContextVar("pending_searches", default=None)
+
+
 class WebSearchGraph:
     is_async = False
     SEARCHER_CONFIG = {}
@@ -114,19 +120,22 @@ class WebSearchGraph:
         self.nodes[node_name] = dict(content=node_content, type="searcher")
         self.adjacency_list[node_name] = []
 
-        parent_nodes = []
-        for start_node, adj in self.adjacency_list.items():
-            for neighbor in adj:
-                if (
-                    node_name == neighbor
-                    and start_node in self.nodes
-                    and "response" in self.nodes[start_node]
-                ):
-                    parent_nodes.append(self.nodes[start_node])
-        parent_response = [
-            dict(question=node["content"], answer=node["response"]) for node in parent_nodes
-        ]
+        pending = _pending_searches.get()
+        if pending is not None:
+            pending[node_name] = self.nodes[node_name]
+        else:
+            self._start_search(node_name, self._parent_history(node_name))
 
+    def _parent_history(self, node_name):
+        history = []
+        for parent, edges in self.adjacency_list.items():
+            node = self.nodes.get(parent)
+            if node and "response" in node and any(edge["name"] == node_name for edge in edges):
+                history.append(dict(question=node["content"], answer=node["response"]["content"]))
+        return history
+
+    def _start_search(self, node_name, parent_response):
+        node_content = self.nodes[node_name]["content"]
         if self.is_async:
 
             async def _async_search_node_stream():
@@ -260,11 +269,26 @@ class ExecutionAction(BaseAction):
             return text
 
         command = extract_code(command)
-        exec(command, global_dict, local_dict)
+        # Planner commands typically declare nodes before their incoming edges.
+        pending = {}
+        token = _pending_searches.set(pending)
+        try:
+            exec(command, global_dict, local_dict)
+        finally:
+            _pending_searches.reset(token)
 
         # 匹配所有 graph.node 中的内容
         node_list = re.findall(r"graph.node\((.*?)\)", command)
         graph: WebSearchGraph = local_dict["graph"]
+        # Snapshot completed parents before any sibling starts streaming.
+        histories = {
+            name: graph._parent_history(name)
+            for name, node in pending.items()
+            if graph.nodes.get(name) is node
+        }
+        for name, history in histories.items():
+            graph._start_search(name, history)
+
         while graph.n_active_tasks:
             while not graph.searcher_resp_queue.empty():
                 node_name, _, _ = graph.searcher_resp_queue.get(timeout=60)
